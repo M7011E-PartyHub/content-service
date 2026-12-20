@@ -1,15 +1,23 @@
 # PartyHub Content service
 
 Question packs for the party games, with sharing, reports and moderation.
-Node.js 22 + TypeScript + Express 5, PostgreSQL (`contentdb`), Keycloak JWT, RabbitMQ.
+Node.js 22 + TypeScript + Express 5, PostgreSQL (`contentdb`), Keycloak JWT, RabbitMQ via `@partyhub/events`.
 
 | | |
 |---|---|
-| Port | `3002` |
+| Port | `3004` |
+| Gateway route | `/api/content` (Traefik Ingress) |
 | Swagger UI | `/api/content/docs` (JSON: `/api/content/openapi.json`) |
-| Health | `/health` |
+| Health | `/health` (Kubernetes liveness and readiness probes) |
 | Database | `contentdb`, migrations in `migrations/` (applied at start-up) |
 | Consumes | `user.deleted` (queue `content.user-deleted`) |
+
+## Service responsibilities
+
+- Create, list, update and serve custom question packs for `game-service` and `frontend`.
+- Enforce role-based access (`player`, `host`, `moderator`, `admin`, `guest`) for pack editing and moderation.
+- Consume `user.deleted` events from RabbitMQ to remove the user's content (GDPR).
+- Expose OpenAPI / Swagger documentation.
 
 ## What it does
 
@@ -41,15 +49,34 @@ All routes need `Authorization: Bearer <Keycloak access token>`. Errors look lik
 
 **Guests** (role `guest`) can read public packs but cannot create, share or report.
 
+## Consumed events
+
+| Queue | Routing key | Behavior |
+| :--- | :--- | :--- |
+| `content.user-deleted` | `user.deleted` | Deletes the packs, shares and reports of the deleted `userId` and anonymises moderation records (GDPR) |
+
+## Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `DATABASE_URL` | required | PostgreSQL connection string (`contentdb`). Injected from a Kubernetes Secret in K3s. |
+| `PORT` | `3004` | HTTP server port |
+| `KEYCLOAK_ISSUER` | `http://localhost:8080/realms/partyhub` | Must match the `iss` claim. In K3s: the public URL of the group's domain. |
+| `KEYCLOAK_JWKS_URI` | `<issuer>/protocol/openid-connect/certs` | Set it to the internal URL when the issuer is not reachable from the pod. |
+| `RABBITMQ_URL` | empty | Empty = no consumer (the service still runs). Injected from a Kubernetes Secret in K3s. |
+| `AUTO_HIDE_REPORTS` | `3` | Different users with an open report before a pack is hidden. |
+
 ## Run it
+
+Needs PostgreSQL (`contentdb`), RabbitMQ and Keycloak. The local environment in
+[`Infrastructure/deploy/local`](https://github.com/M7011E-PartyHub/Infrastructure/tree/main/deploy/local)
+(`docker compose up -d`) starts them; it also has `docker-compose.content-service.yml` to run this service.
 
 ```bash
 npm ci
 cp .env.example .env            # then edit the passwords
 npm run dev                     # or: npm run build && npm start
 ```
-
-In the local environment, the compose file `deploy/local/docker-compose.content-service.yml` (Infrastructure repo) starts the service next to Keycloak, Postgres and RabbitMQ.
 
 ## Tests
 
@@ -61,16 +88,15 @@ npm run test:coverage   # statements 88 %, lines 91 % at the time of writing
 
 The tests use a local RSA key instead of Keycloak. Authorization tests cover: no token, expired, wrong issuer, wrong key, `alg: none`, guest, player, host, moderator and admin.
 
-## Configuration
+## CI/CD and deployment
 
-| Variable | Default | |
-|---|---|---|
-| `DATABASE_URL` | required | |
-| `PORT` | `3002` | |
-| `KEYCLOAK_ISSUER` | `http://localhost:8080/realms/partyhub` | Must match the `iss` claim. In K3s: the public URL of the group's domain. |
-| `KEYCLOAK_JWKS_URI` | `<issuer>/protocol/openid-connect/certs` | Set it to the internal URL when the issuer is not reachable from the pod. |
-| `RABBITMQ_URL` | empty | Empty = no consumer (the service still runs). |
-| `AUTO_HIDE_REPORTS` | `3` | Different users with an open report before a pack is hidden. |
+`.github/workflows/ci.yml` calls the reusable workflow
+`M7011E-PartyHub/Infrastructure/.github/workflows/service-ci.yml@main`, which:
+
+1. runs `npm ci` and `npm test`,
+2. builds and pushes `ghcr.io/m7011e-partyhub/content-service:<sha>`,
+3. bumps `image.tag` in `Infrastructure/values/content-service.yaml`,
+4. **Argo CD** syncs the release to the `partyhub` namespace on K3s.
 
 ## Design notes
 
