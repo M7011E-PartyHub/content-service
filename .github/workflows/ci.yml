@@ -1,0 +1,18 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# The reusable workflow builds and pushes the image to GHCR, so it needs these permissions
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  ci:
+    uses: M7011E-PartyHub/Infrastructure/.github/workflows/service-ci.yml@main
+    with:
+      service_name: content-service
+    secrets: inherit
